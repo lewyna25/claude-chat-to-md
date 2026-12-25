@@ -4,7 +4,20 @@ Convert [Claude Code](https://docs.anthropic.com/en/docs/claude-code) chat sessi
 
 Claude Code persists full chat history as JSONL files under `~/.claude/projects/`. This tool reads those files and produces well-formatted Markdown with proper headings, code blocks, and collapsible sections for tool results and subagent conversations.
 
-## Install
+## Claude Code skill
+
+`plugin/export-chat` is a Claude Code plugin with one skill. In any session, type `/export-chat` or ask "download this conversation as Markdown" to get the window's complete history, untruncated, as a file. That includes messages from before compactions and earlier sessions in the same window (after `/clear`, `/resume` or `/branch`), merged in the order they happened. Add "messages only" to leave out tool calls and their output.
+
+To install it for one machine, copy the skill folder:
+
+```bash
+mkdir -p ~/.claude/skills
+cp -r plugin/export-chat/skills/export-chat ~/.claude/skills/
+```
+
+The skill runs the same script as the command-line tool below.
+
+## Install the command-line tool
 
 ```bash
 pipx install claude-chat-to-md
@@ -75,12 +88,16 @@ claude-chat-to-md --all --output-dir ./exports/
 |---|---|
 | `--list`, `-l` | List all available sessions |
 | `--latest` | Convert the most recent session |
+| `--current` | Convert the whole Claude Code window the command is run from |
+| `--session-only` | With `--current`: only the current session |
 | `--all` | Convert all sessions |
 | `--project`, `-p` | Filter sessions by project path substring |
 | `--output`, `-o` | Output file (default: stdout) |
-| `--output-dir`, `-d` | Output directory for `--all` mode |
+| `--output-dir`, `-d` | Output directory; files are named automatically |
 | `--no-subagents` | Exclude subagent conversations |
 | `--no-tool-results` | Exclude tool call results |
+| `--messages-only` | Only user and assistant text |
+| `--full` | Don't shorten long tool input or output |
 
 ## Output format
 
