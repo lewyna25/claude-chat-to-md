@@ -97,10 +97,12 @@ claude-chat-to-md --all --output-dir ./exports/
 | `--no-subagents` | Exclude subagent conversations |
 | `--no-tool-results` | Exclude tool call results |
 | `--messages-only` | Only user and assistant text |
+| `--timezone` | Show times in this zone, e.g. `Europe/Copenhagen` (default: the machine's) |
 | `--full` | Don't shorten long tool input or output |
 
 ## Output format
 
+- **Times** → every turn's heading, e.g. `## User · 2026-01-01 10:00:00 UTC`
 - **User messages** → `## User` sections
 - **Assistant messages** → `## Assistant` sections with text and tool calls
 - **Tool results** → collapsible `<details>` blocks

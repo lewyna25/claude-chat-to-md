@@ -52,7 +52,7 @@ class ConvertTest(unittest.TestCase):
 
     def run_cli(self, *args, code=0, **env):
         env = {**os.environ, "CLAUDE_CONFIG_DIR": str(self.tmp),
-               "CLAUDE_CODE_SESSION_ID": "s1", "PYTHONIOENCODING": "utf-8", **env}
+               "CLAUDE_CODE_SESSION_ID": "s1", "PYTHONIOENCODING": "utf-8", "TZ": "UTC", **env}
         p = subprocess.run([sys.executable, str(SCRIPT), *args], env=env,
                            capture_output=True, encoding="utf-8")
         self.assertEqual(p.returncode, code, p.stderr)
@@ -97,6 +97,18 @@ class ConvertTest(unittest.TestCase):
         self.log("s1", user("q"), assistant(text("a")), assistant(tool("Bash", command="ls")),
                  result("r"), assistant(text("b")))
         self.assertEqual(self.run_cli("--current").count("## Assistant"), 1)
+
+    def test_turns_are_timestamped(self):
+        self.log("s1", user("q1"), user("q2", timestamp="2026-01-01T23:30:05.123Z"),
+                 assistant(text("a")), user("q3", timestamp=None))
+        out = self.run_cli("--current")
+        self.assertIn("## User · 2026-01-01 10:00:00 UTC\n\nq1", out)
+        self.assertIn("## User · 2026-01-01 23:30:05 UTC\n\nq2", out)
+        self.assertIn("## Assistant · 2026-01-01 10:00:00 UTC\n\na", out)
+        self.assertIn("## User\n\nq3", out)
+        out = self.run_cli("--current", "--timezone", "Europe/Copenhagen")
+        self.assertIn("## User · 2026-01-02 00:30:05 CET\n\nq2", out)
+        self.run_cli("--current", "--timezone", "Nope/Nope", code=2)
 
     def test_messages_only(self):
         self.log("s1", user("q"), assistant(text("a"), tool("Bash", command="CMD")), result("RES"))

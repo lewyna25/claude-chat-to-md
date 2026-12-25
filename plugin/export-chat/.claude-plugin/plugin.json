@@ -1,5 +1,5 @@
 {
   "name": "export-chat",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Download the full history of the current Claude Code window as a Markdown file."
 }

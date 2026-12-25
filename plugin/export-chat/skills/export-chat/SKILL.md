@@ -24,6 +24,10 @@ and merges them.
    python3 "${CLAUDE_SKILL_DIR}/scripts/claude_chat_to_md.py" --current --full --output-dir "<directory>"
    ```
 
+   Each turn is stamped with its time in the machine's timezone, which in a
+   cloud session is UTC. If you know the user's timezone, add
+   `--timezone <IANA name>`, such as `Europe/Copenhagen`. Don't guess it.
+
    The default is everything: messages, tool calls, tool results and subagent
    conversations, untruncated. Only if the user asked for less, add:
    - `--messages-only`: just what the user and Claude wrote

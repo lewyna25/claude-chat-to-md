@@ -33,9 +33,10 @@ import os
 import re
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import TextIO
+from zoneinfo import ZoneInfo
 
 
 CLAUDE_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -80,6 +81,7 @@ class Options:
     tool_calls: bool = True
     tool_results: bool = True
     full: bool = False  # never shorten long tool input or output
+    tz: tzinfo | None = None  # for displayed times; None is this machine's
 
 
 def read_records(path: Path) -> list[dict]:
@@ -224,6 +226,15 @@ def shorten_lines(text: str, keep: int) -> str:
         return text
     omitted = f"\n\n... ({len(lines) - keep * 2} lines omitted) ...\n\n"
     return "\n".join(lines[:keep]) + omitted + "\n".join(lines[-keep:])
+
+
+def format_timestamp(ts: str | None, fmt: str, tz: tzinfo | None = None) -> str:
+    """Format an ISO timestamp, or return "" if there is none to format."""
+    try:
+        dt = datetime.fromisoformat((ts or "").replace("Z", "+00:00"))
+        return dt.astimezone(tz).strftime(fmt)
+    except (ValueError, OverflowError):
+        return ""
 
 
 def shorten_chars(text: str, limit: int) -> str:
@@ -393,8 +404,9 @@ def render_records(
     user_heading: str = "## User",
     assistant_heading: str = "## Assistant",
 ) -> str:
-    """Render records as Markdown, with a heading each time the speaker changes.
+    """Render records as Markdown, with a time-stamped heading for each turn.
 
+    A turn is one user message, or everything Claude did up to the next one.
     A divider marks each point where the window moved to another session.
     `subagents` maps the ID of an agent tool call to that agent's Markdown.
     """
@@ -403,12 +415,14 @@ def render_records(
     several = len({id(session) for session, _ in entries}) > 1
     shown = None
 
-    def add(who: str, text: str) -> None:
+    def add(who: str, text: str, new_turn: bool = False) -> None:
         nonlocal speaker
         if not text.strip():
             return
-        if who != speaker:
-            out.append(user_heading if who == "user" else assistant_heading)
+        if who != speaker or new_turn:
+            heading = user_heading if who == "user" else assistant_heading
+            time = format_timestamp(rec.get("timestamp"), "%Y-%m-%d %H:%M:%S %Z", opts.tz)
+            out.append(f"{heading} · {time}" if time else heading)
             speaker = who
         out.append(text)
 
@@ -437,7 +451,7 @@ def render_records(
             title = session.title or "Untitled"
             out.append(f"---\n\n**Session: {title}** (`{session.session_id}`)")
 
-        for block in as_blocks(content):
+        for index, block in enumerate(as_blocks(content)):
             kind = block.get("type")
             if kind == "text":
                 text = block.get("text", "")
@@ -450,15 +464,15 @@ def render_records(
                     if opts.tool_results:
                         add("assistant", details("Background agent or task update", fence(text)))
                 elif start.startswith("<bash-input>"):
-                    add("user", fence("! " + tag_text(text, "bash-input"), "bash"))
+                    add("user", fence("! " + tag_text(text, "bash-input"), "bash"), index == 0)
                 elif start.startswith(("<local-command-std", "<bash-std")):
                     output = format_local_output(text)
                     if output and opts.tool_results:
                         add("user", details("Command output", fence(output)))
                 else:
-                    add("user", clean_user_text(text))
+                    add("user", clean_user_text(text), index == 0)
             elif kind in ("image", "document"):
-                add(role, f"*[{kind}]*")
+                add(role, f"*[{kind}]*", role == "user" and index == 0)
             elif kind == "tool_use":
                 if opts.tool_calls:
                     add("assistant", format_tool_use(block, opts.full))
@@ -532,14 +546,6 @@ def load_subagents(session: SessionInfo) -> dict[str, dict]:
     return files
 
 
-def format_timestamp(ts: str | None, fmt: str) -> str:
-    """Format an ISO timestamp, or return "" if there is none to format."""
-    try:
-        return datetime.fromisoformat((ts or "").replace("Z", "+00:00")).strftime(fmt)
-    except ValueError:
-        return ""
-
-
 def convert_sessions(sessions: list[SessionInfo], opts: Options) -> str:
     """Convert one session, or all the sessions of one window, to Markdown."""
     entries = merge_records(sessions)
@@ -548,7 +554,7 @@ def convert_sessions(sessions: list[SessionInfo], opts: Options) -> str:
     titled = [s.title for s in sessions if s.title]
     header = [f"**Session:** `{s.session_id}`  " for s in sessions]
     header += [f"**Project:** `{p}`  " for p in dict.fromkeys(s.display_project for s in sessions)]
-    date = format_timestamp(sessions[0].timestamp, "%Y-%m-%d %H:%M UTC")
+    date = format_timestamp(sessions[0].timestamp, "%Y-%m-%d %H:%M %Z", opts.tz)
     if date:
         header.append(f"**Date:** {date}  ")
     parts = [f"# {titled[-1] if titled else 'Untitled Session'}", "\n".join(header)]
@@ -580,10 +586,10 @@ def convert_sessions(sessions: list[SessionInfo], opts: Options) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def output_filename(session: SessionInfo) -> str:
+def output_filename(session: SessionInfo, tz: tzinfo | None = None) -> str:
     """A portable filename, unique per session."""
     title = re.sub(r"[^\w.-]+", "-", session.title or "untitled")[:50].strip("-.")
-    date = format_timestamp(session.timestamp, "%Y-%m-%d")
+    date = format_timestamp(session.timestamp, "%Y-%m-%d", tz)
     return "-".join(p for p in (date, title or "untitled", session.session_id[:8]) if p) + ".md"
 
 
@@ -675,7 +681,18 @@ def main() -> None:
         "--output-dir", "-d", help="Output directory; files are named automatically"
     )
 
+    parser.add_argument(
+        "--timezone",
+        help="Show times in this zone, e.g. Europe/Copenhagen (default: this machine's)",
+    )
+
     args = parser.parse_args()
+    tz = None
+    if args.timezone:
+        try:
+            tz = ZoneInfo(args.timezone)
+        except (KeyError, ValueError, OSError):
+            parser.error(f"unknown timezone: {args.timezone}")
     sessions = [] if args.current else discover_sessions()
 
     if args.project:
@@ -700,6 +717,7 @@ def main() -> None:
         tool_calls=not args.messages_only,
         tool_results=not (args.no_tool_results or args.messages_only),
         full=args.full,
+        tz=tz,
     )
 
     def write(path: Path, chosen: list[SessionInfo]) -> None:
@@ -709,7 +727,7 @@ def main() -> None:
 
     if args.all:
         for s in sessions:
-            write(Path(args.output_dir or ".") / output_filename(s), [s])
+            write(Path(args.output_dir or ".") / output_filename(s, opts.tz), [s])
         return
 
     if args.current:
@@ -724,7 +742,7 @@ def main() -> None:
         chosen = [session] if args.session_only else window_sessions(session)
         print(f"Sessions included: {len(chosen)}", file=sys.stderr)
         for s in chosen:
-            date = format_timestamp(s.timestamp, "%Y-%m-%d %H:%M")
+            date = format_timestamp(s.timestamp, "%Y-%m-%d %H:%M", opts.tz)
             print(f"  {s.session_id[:8]}  {date}  {s.title or 'Untitled'}", file=sys.stderr)
         if has_missing_history([rec for _, rec in merge_records(chosen)]):
             print(f"Warning: {MISSING_HISTORY}", file=sys.stderr)
@@ -745,7 +763,7 @@ def main() -> None:
     if args.output:
         write(Path(args.output), chosen)
     elif args.output_dir:
-        write(Path(args.output_dir) / output_filename(session), chosen)
+        write(Path(args.output_dir) / output_filename(session, opts.tz), chosen)
     else:
         print(convert_sessions(chosen, opts))
 
