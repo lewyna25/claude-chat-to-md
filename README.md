@@ -19,6 +19,10 @@ cp -r plugin/export-chat/skills/export-chat ~/.claude/skills/
 
 The skill runs the same script as the command-line tool below.
 
+## Chrome script for long cloud sessions
+
+`browser/export-chat.js` saves a cloud session from the browser, without using Claude. It includes every message, and one line per tool call. Open the session at `claude.ai/code/session_...` in Chrome, press F12, paste the whole file into the Console and press Enter. It only reads, using your own sign-in, and the file is built in your browser. It relies on how claude.ai loads history, which is undocumented and can change.
+
 ## Install the command-line tool
 
 ```bash
