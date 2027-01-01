@@ -6,7 +6,9 @@ Claude Code persists full chat history as JSONL files under `~/.claude/projects/
 
 ## Claude Code skill
 
-`plugin/export-chat` is a Claude Code plugin with one skill. In any session, type `/export-chat` or ask "download this conversation as Markdown" to get the window's complete history, untruncated, as a file. That includes messages from before compactions and earlier sessions in the same window (after `/clear`, `/resume` or `/branch`), merged in the order they happened. Add "messages only" to leave out tool calls and their output.
+`plugin/export-chat` is a Claude Code plugin with one skill. In any session, type `/export-chat` or ask "download this conversation as Markdown" to get the window's complete history, untruncated, as a file. That includes messages from before compactions and earlier sessions in the same window (after `/clear`, `/resume` or `/branch`), merged in the order they happened.
+
+In cloud sessions, the machine's log can lack the beginning of a long conversation. The skill checks for that and then builds the file from claude.ai's own copy, the one the browser shows. It can also export your other cloud sessions that way, by title or link. Add "messages only" to leave out tool calls and their output.
 
 To install it for one machine, copy the skill folder:
 
@@ -89,6 +91,7 @@ claude-chat-to-md --all --output-dir ./exports/
 | `--list`, `-l` | List all available sessions |
 | `--latest` | Convert the most recent session |
 | `--current` | Convert the whole Claude Code window the command is run from |
+| `--server-copy ID` | Used by the skill: convert a cloud session from pages Claude fetched |
 | `--session-only` | With `--current`: only the current session |
 | `--all` | Convert all sessions |
 | `--project`, `-p` | Filter sessions by project path substring |

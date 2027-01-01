@@ -45,6 +45,8 @@ PROJECTS_DIR = CLAUDE_DIR / "projects"
 # The subagent tool has been recorded under both names.
 AGENT_TOOLS = ("Agent", "Task")
 
+COMPACT_SUMMARY_START = "This session is being continued from a previous conversation"
+
 MISSING_HISTORY = (
     "messages from before a compaction are not in the logs on this machine, "
     "so only their summary is included."
@@ -586,11 +588,130 @@ def convert_sessions(sessions: list[SessionInfo], opts: Options) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+def fetched_pages(log: Path, session_id: str) -> list[tuple[dict, dict]]:
+    """Pages of a cloud session's server copy that Claude has fetched.
+
+    Claude calls the `list_events` tool; each call and its result end up in the
+    log of the session Claude is running in. Large results are saved to a file
+    that the log names. Returns (tool input, page) pairs, oldest call first.
+    """
+    calls: dict[str, dict] = {}
+    pages = []
+    for rec in read_records(log):
+        for block in as_blocks((rec.get("message") or {}).get("content")):
+            if block.get("type") == "tool_use":
+                inp = block.get("input") or {}
+                if (
+                    block.get("name", "").endswith("__list_events")
+                    and inp.get("session_id") == session_id
+                ):
+                    calls[block.get("id", "")] = inp
+            elif block.get("type") == "tool_result" and block.get("tool_use_id") in calls:
+                text = "\n".join(
+                    b.get("text", "") for b in as_blocks(block.get("content"))
+                )
+                saved = re.search(r"saved to:? (/\S+?\.(?:txt|json))", text[:1000])
+                if saved and not text.lstrip().startswith("{"):
+                    try:
+                        text = Path(saved[1]).read_text(encoding="utf-8")
+                    except OSError:
+                        continue
+                try:
+                    # Other sessions' pages are wrapped in a tag.
+                    page = json.loads(text[text.index("{"):text.rindex("}") + 1])
+                except ValueError:
+                    continue
+                page = page.get("ccr", page)
+                if isinstance(page.get("data"), list):
+                    pages.append((calls[block["tool_use_id"]], page))
+    return pages
+
+
+def chain_pages(pages: list[tuple[dict, dict]]) -> tuple[list[dict], str | None]:
+    """Join pages from the newest event back to the first, without gaps.
+
+    Returns the events so far in order, and the `before_id` to fetch next: "" if there
+    is no first page yet, or None once the beginning has been reached.
+    """
+    newest = [p for inp, p in pages if not inp.get("before_id") and not inp.get("after_id")]
+    older = {inp["before_id"]: p for inp, p in pages if inp.get("before_id")}
+    if not newest:
+        return [], ""
+    page = newest[-1]
+    chain = [page]
+    cursor = None
+    while page.get("has_more"):
+        cursor = page.get("first_id")
+        if cursor not in older:
+            break
+        page = older.pop(cursor)
+        chain.append(page)
+        cursor = None
+    return [event for p in reversed(chain) for event in p["data"]], cursor
+
+
+def event_record(event: dict) -> dict | None:
+    """Turn a server event into the shape of a log record."""
+    for kind in ("user", "assistant", "system"):
+        body = event.get(kind)
+        if isinstance(body, dict):
+            inner = body.get("internal_anthropic_catchall")
+            rec = {**body, **(inner if isinstance(inner, dict) else {}), "type": kind}
+            rec["timestamp"] = rec.get("timestamp") or event.get("created_at")
+            message = rec.get("message")
+            if not isinstance(message, dict):  # a status event, not a message
+                message = rec["message"] = {}
+            first = next(iter(as_blocks(message.get("content"))), {})
+            if kind == "user" and first.get("text", "").startswith(COMPACT_SUMMARY_START):
+                rec["isCompactSummary"] = True
+            elif rec.get("isSynthetic") and first.get("type") == "text":
+                rec["isMeta"] = True
+            return rec
+    return None
+
+
+def convert_events(session: SessionInfo, events: list[dict], opts: Options) -> str:
+    """Convert a cloud session's server copy to Markdown."""
+    main: list[dict] = []
+    nested: dict[str, list[dict]] = {}
+    seen: set[str] = set()
+    for event in events:
+        rec = event_record(event)
+        if not rec or (rec.get("uuid") and rec["uuid"] in seen):
+            continue
+        seen.add(rec.get("uuid") or "")
+        # A subagent's messages name the tool call that started it.
+        parent = rec.get("parent_tool_use_id")
+        (nested.setdefault(parent, []) if parent else main).append(rec)
+
+    by_call = {}
+    if opts.subagents:
+        for call, recs in nested.items():
+            by_call[call] = render_records(
+                [(None, r) for r in recs],
+                opts,
+                user_heading="**Prompt:**",
+                assistant_heading="**Subagent:**",
+            )
+    session.timestamp = next((r["timestamp"] for r in main if r.get("timestamp")), None)
+    date = format_timestamp(session.timestamp, "%Y-%m-%d %H:%M %Z", opts.tz)
+    return "\n\n".join(
+        [
+            f"# {session.title or 'Untitled Session'}",
+            f"**Session:** `{session.session_id}`  \n**Date:** {date}  ",
+            "---",
+            render_records([(None, r) for r in main], opts, by_call),
+        ]
+    ) + "\n"
+
+
 def output_filename(session: SessionInfo, tz: tzinfo | None = None) -> str:
     """A portable filename, unique per session."""
     title = re.sub(r"[^\w.-]+", "-", session.title or "untitled")[:50].strip("-.")
     date = format_timestamp(session.timestamp, "%Y-%m-%d", tz)
-    return "-".join(p for p in (date, title or "untitled", session.session_id[:8]) if p) + ".md"
+    sid = session.session_id
+    short_id = sid[-8:] if sid.startswith("session_") else sid[:8]
+    return "-".join(p for p in (date, title or "untitled", short_id) if p) + ".md"
 
 
 def list_sessions(sessions: list[SessionInfo], out: TextIO = sys.stdout) -> None:
@@ -656,6 +777,13 @@ def main() -> None:
         "earlier sessions left with /clear, /resume or /branch",
     )
     parser.add_argument(
+        "--server-copy",
+        metavar="SESSION_ID",
+        help="Convert a cloud session from pages Claude fetched with its list_events "
+        "tool; says which page to fetch next until it has them all",
+    )
+    parser.add_argument("--title", help="With --server-copy: the session's title")
+    parser.add_argument(
         "--session-only",
         action="store_true",
         help="With --current: only the current session, not the whole window",
@@ -693,7 +821,7 @@ def main() -> None:
             tz = ZoneInfo(args.timezone)
         except (KeyError, ValueError, OSError):
             parser.error(f"unknown timezone: {args.timezone}")
-    sessions = [] if args.current else discover_sessions()
+    sessions = [] if args.current or args.server_copy else discover_sessions()
 
     if args.project:
         query = args.project.lower()
@@ -707,7 +835,7 @@ def main() -> None:
         list_sessions(sessions)
         return
 
-    if not args.session and not (args.latest or args.all or args.current):
+    if not args.session and not (args.latest or args.all or args.current or args.server_copy):
         parser.print_help()
         print("\nUse --list to see available sessions.", file=sys.stderr)
         sys.exit(1)
@@ -730,7 +858,7 @@ def main() -> None:
             write(Path(args.output_dir or ".") / output_filename(s, opts.tz), [s])
         return
 
-    if args.current:
+    if args.current or args.server_copy:
         session = current_session()
         if not session:
             print(
@@ -739,11 +867,30 @@ def main() -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
+        if args.server_copy:
+            events, cursor = chain_pages(fetched_pages(session.path, args.server_copy))
+            if cursor is not None:
+                if events:
+                    print(f"Have everything back to {events[0].get('created_at')}")
+                print(f"Fetch next: before_id={cursor}" if cursor else "Fetch the first page")
+                sys.exit(3)
+            copy = SessionInfo(Path(), args.server_copy, "", title=args.title)
+            text = convert_events(copy, events, opts)
+            if args.output or args.output_dir:
+                name = output_filename(copy, opts.tz)
+                path = Path(args.output) if args.output else Path(args.output_dir) / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+                print(f"First message: {copy.timestamp}\nWrote {path}", file=sys.stderr)
+            else:
+                print(text)
+            return
         chosen = [session] if args.session_only else window_sessions(session)
         print(f"Sessions included: {len(chosen)}", file=sys.stderr)
         for s in chosen:
             date = format_timestamp(s.timestamp, "%Y-%m-%d %H:%M", opts.tz)
             print(f"  {s.session_id[:8]}  {date}  {s.title or 'Untitled'}", file=sys.stderr)
+        print(f"Log starts: {chosen[0].timestamp}", file=sys.stderr)
         if has_missing_history([rec for _, rec in merge_records(chosen)]):
             print(f"Warning: {MISSING_HISTORY}", file=sys.stderr)
     elif args.latest:

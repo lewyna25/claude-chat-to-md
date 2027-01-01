@@ -177,6 +177,39 @@ class ConvertTest(unittest.TestCase):
         self.assertNotIn("OTHER", out)
         self.assertNotIn("LOCAL", out)
 
+    def test_server_copy(self):
+        def ev(n, kind, content, **extra):
+            return {"created_at": f"2026-01-01T10:0{n}:00Z", kind: {
+                "uuid": f"e{n}", "internal_anthropic_catchall": {"message": {"content": content}, **extra}}}
+
+        def call(i, **inp):
+            return assistant(tool("mcp__x__list_events", f"c{i}", session_id="session_abcdefgh1", **inp))
+
+        new = {"ccr": {"has_more": True, "first_id": "e3", "data": [
+            ev(3, "assistant", [tool("Agent", "a1", description="d")]),
+            ev(4, "user", "SUBPROMPT", parent_tool_use_id="a1"),
+            ev(5, "user", [text("INJECTED")], isSynthetic=True),
+            ev(6, "user", "LAST")]}}
+        old = {"ccr": {"has_more": False, "first_id": "e1", "data": [
+            ev(1, "user", "FIRST"), 
+            {"system": {"uuid": "e0", "internal_anthropic_catchall": {"message": "status"}}},
+            ev(2, "assistant", [text("SECOND")])]}}
+        saved = self.tmp / "page.txt"
+        saved.write_text('<other-session nonce="1">\n' + json.dumps(old) + "\n</other-session>")
+        args = ("--current", "--server-copy", "session_abcdefgh1")
+        self.log("s1", user("go"))
+        self.assertIn("Fetch the first page", self.run_cli(*args, code=3))
+        self.log("s1", call(1), result(json.dumps(new), "c1"))
+        self.assertIn("before_id=e3", self.run_cli(*args, code=3))
+        self.log("s1", call(1), result([text(json.dumps(new))], "c1"), call(2, before_id="e3"),
+                 result(f"<persisted-output>\nFull output saved to: {saved}\n", "c2"))
+        out = self.run_cli(*args, "--title", "T")
+        positions = [out.index(w) for w in ("# T", "FIRST", "SECOND", "SUBPROMPT", "LAST")]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("## User · 2026-01-01 10:01:00 UTC\n\nFIRST", out)
+        self.assertNotIn("INJECTED", out)
+        self.assertNotIn("SUBPROMPT", self.run_cli(*args, "--messages-only"))
+
     def test_missing_history_is_flagged(self):
         self.log("s1", {"type": "system", "subtype": "compact_boundary", "logicalParentUuid": "gone"},
                  user("later"))
