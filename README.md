@@ -8,7 +8,7 @@ Claude Code persists full chat history as JSONL files under `~/.claude/projects/
 
 `plugin/export-chat` is a Claude Code plugin with one skill. In any session, type `/export-chat` or ask "download this conversation as Markdown" to get the window's complete history, untruncated, as a file. That includes messages from before compactions and earlier sessions in the same window (after `/clear`, `/resume` or `/branch`), merged in the order they happened.
 
-In cloud sessions, the machine's log can lack the beginning of a long conversation. The skill checks for that and then builds the file from claude.ai's own copy, the one the browser shows. It can also export your other cloud sessions that way, by title or link. Add "messages only" to leave out tool calls and their output.
+In cloud sessions, the machine's log can lack the beginning of a long conversation. The skill checks for that and then builds the file from claude.ai's own copy, the one the browser shows. It can also export your other cloud sessions that way, by title or link. Add "messages and tool headers" for one line per tool call instead of its details, or "messages only" to leave tool calls out.
 
 To install it for one machine, copy the skill folder:
 
@@ -22,6 +22,8 @@ The skill runs the same script as the command-line tool below.
 ## Chrome script for long cloud sessions
 
 `browser/export-chat.js` saves a cloud session from the browser, without using Claude. It includes every message, and one line per tool call. Open the session at `claude.ai/code/session_...` in Chrome, press F12, paste the whole file into the Console and press Enter. It only reads, using your own sign-in, and the file is built in your browser. It relies on how claude.ai loads history, which is undocumented and can change.
+
+Anthropic's [consumer terms](https://www.anthropic.com/legal/consumer-terms) restrict automated access to claude.ai and have no stated exception for saving your own conversations, so consider the skill or the official data export first.
 
 ## Install the command-line tool
 
@@ -103,6 +105,7 @@ claude-chat-to-md --all --output-dir ./exports/
 | `--output-dir`, `-d` | Output directory; files are named automatically |
 | `--no-subagents` | Exclude subagent conversations |
 | `--no-tool-results` | Exclude tool call results |
+| `--tool-lines` | Messages, plus one line per tool call saying what it did |
 | `--messages-only` | Only user and assistant text |
 | `--timezone` | Show times in this zone, e.g. `Europe/Copenhagen` (default: the machine's) |
 | `--full` | Don't shorten long tool input or output |

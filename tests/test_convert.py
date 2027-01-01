@@ -117,6 +117,21 @@ class ConvertTest(unittest.TestCase):
         self.assertNotIn("CMD", out)
         self.assertNotIn("RES", out)
 
+    def test_tool_lines(self):
+        self.log("s1", user("q"), assistant(text("a")),
+                 assistant(tool("Bash", "t1", command="cd /x && ls\nSECRET")), result("RES", "t1"),
+                 assistant(tool("Edit", "t2", file_path="n.md", old_string="OLD")), result("RES", "t2"),
+                 assistant(tool("Bash", "t3", command="SECRET", description="Check it")),
+                 assistant(tool("AskUserQuestion", "t4", questions=[{"question": "Which?"}])),
+                 result("RES", "t4", toolUseResult={"answers": {"Which?": "That one"}}),
+                 assistant(tool("mcp__my_app__do_it", "t5"), text("b")))
+        out = self.run_cli("--current", "--tool-lines")
+        self.assertIn("a\n\n- ▸ Ran `ls`\n- ▸ Edited `n.md`\n- ▸ Check it (Bash)\n- ▸ Asked: Which?\n\n## User", out)
+        self.assertIn("**Which?**\nThat one", out)
+        self.assertIn("- ▸ my app: do it\n\nb", out)
+        for gone in ("SECRET", "RES", "OLD"):
+            self.assertNotIn(gone, out)
+
     def test_subagents_matched_once_and_never_dropped(self):
         self.log("s1",
                  assistant(tool("Agent", "t1", description="Same")),

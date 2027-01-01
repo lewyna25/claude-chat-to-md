@@ -82,6 +82,7 @@ class Options:
     subagents: bool = True
     tool_calls: bool = True
     tool_results: bool = True
+    tool_lines: bool = False  # one line per tool call, without its details
     full: bool = False  # never shorten long tool input or output
     tz: tzinfo | None = None  # for displayed times; None is this machine's
 
@@ -303,6 +304,55 @@ def format_tool_use(content_block: dict, full: bool = False) -> str:
     return "\n".join(lines)
 
 
+def tool_line(block: dict, rec: dict) -> str:
+    """One line saying what a tool call did."""
+    name = block.get("name", "Tool")
+    inp = block.get("input") or {}
+
+    def code(text: object) -> str:
+        line = (str(text or "").strip().splitlines() or [""])[0]
+        return "`" + shorten_chars(line, 100).replace("`", "'") + "`"
+
+    if name == "AskUserQuestion":
+        questions = [q.get("question", "") for q in inp.get("questions") or [] if isinstance(q, dict)]
+        return "Asked: " + " / ".join(questions)
+    if name == "SendUserFile":
+        return "Sent " + ", ".join(code(str(f).split("/")[-1]) for f in inp.get("files") or [])
+    if inp.get("description"):
+        return f"{str(inp['description']).strip().splitlines()[0]} ({name})"
+    if name == "Bash":
+        # A leading "cd somewhere &&" says nothing about the action.
+        return "Ran " + code(re.sub(r"^\s*cd\s+\S+\s*(?:&&|;)\s*", "", inp.get("command", "")))
+    known = {
+        "Read": ("Read", "file_path"),
+        "Write": ("Wrote", "file_path"),
+        "Edit": ("Edited", "file_path"),
+        "NotebookEdit": ("Edited", "notebook_path"),
+        "Grep": ("Searched for", "pattern"),
+        "Glob": ("Looked for files", "pattern"),
+        "WebSearch": ("Searched the web for", "query"),
+        "WebFetch": ("Opened", "url"),
+        "Skill": ("Used skill", "skill"),
+    }
+    if name in known:
+        verb, key = known[name]
+        return f"{verb} {code(inp.get(key))}"
+    for meta in rec.get("tool_use_meta") or []:
+        if isinstance(meta, dict) and meta.get("id") == block.get("id") and meta.get("display_name"):
+            return ": ".join(filter(None, (meta.get("server_display_name"), meta["display_name"])))
+    mcp = re.match(r"mcp__(.+?)__(.+)", name)
+    return f"{mcp[1]}: {mcp[2]}".replace("_", " ") if mcp else name
+
+
+def user_answers(rec: dict) -> str:
+    """What the user answered when Claude asked with a question card."""
+    result = rec.get("toolUseResult") or rec.get("tool_use_result")
+    answers = result.get("answers") if isinstance(result, dict) else None
+    if not isinstance(answers, dict):
+        return ""
+    return "\n\n".join(f"**{q}**\n{a}" for q, a in answers.items())
+
+
 def format_tool_result(content_block: dict, full: bool = False) -> str:
     """Format a tool_result content block as Markdown."""
     content = content_block.get("content", "")
@@ -416,6 +466,7 @@ def render_records(
     speaker = None
     several = len({id(session) for session, _ in entries}) > 1
     shown = None
+    list_end = -1  # index in `out` of an open list of tool lines
 
     def add(who: str, text: str, new_turn: bool = False) -> None:
         nonlocal speaker
@@ -476,11 +527,20 @@ def render_records(
             elif kind in ("image", "document"):
                 add(role, f"*[{kind}]*", role == "user" and index == 0)
             elif kind == "tool_use":
-                if opts.tool_calls:
+                if opts.tool_lines:
+                    line = f"- ▸ {tool_line(block, rec)}"
+                    if speaker == "assistant" and list_end == len(out) - 1:
+                        out[-1] += "\n" + line
+                    else:
+                        add("assistant", line)
+                    list_end = len(out) - 1
+                elif opts.tool_calls:
                     add("assistant", format_tool_use(block, opts.full))
                 if subagents and block.get("id") in subagents:
                     add("assistant", details("Subagent conversation", subagents[block["id"]]))
-            elif kind == "tool_result" and opts.tool_results:
+            elif kind == "tool_result" and not opts.tool_results:
+                add("user", user_answers(rec), True)
+            elif kind == "tool_result":
                 result = format_tool_result(block, opts.full)
                 if result:
                     add("assistant", details("Tool result", result))
@@ -803,6 +863,12 @@ def main() -> None:
         help="Only user and assistant text: no tool calls, results or subagents",
     )
     parser.add_argument(
+        "--tool-lines",
+        action="store_true",
+        help="Messages, plus one line per tool call saying what it did; no details, "
+        "results or subagents",
+    )
+    parser.add_argument(
         "--full", action="store_true", help="Don't shorten long tool input or output"
     )
     parser.add_argument(
@@ -841,9 +907,10 @@ def main() -> None:
         sys.exit(1)
 
     opts = Options(
-        subagents=not (args.no_subagents or args.messages_only),
+        subagents=not (args.no_subagents or args.messages_only or args.tool_lines),
         tool_calls=not args.messages_only,
-        tool_results=not (args.no_tool_results or args.messages_only),
+        tool_results=not (args.no_tool_results or args.messages_only or args.tool_lines),
+        tool_lines=args.tool_lines and not args.messages_only,
         full=args.full,
         tz=tz,
     )

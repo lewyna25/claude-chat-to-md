@@ -1,7 +1,7 @@
 ---
 name: export-chat
 description: Export the full history of the current Claude Code window, across compactions and /clear, to a Markdown file the user can download. Use when the user asks to export, download, save or archive this chat, or another of their cloud sessions, its conversation, session or transcript as Markdown or a file.
-argument-hint: "[messages only | no tool results] [another session's title]"
+argument-hint: "[messages and tool headers | messages only | no tool results] [another session's title]"
 allowed-tools: Bash(python3 *claude_chat_to_md.py *), mcp__claude-code-remote__get_session, mcp__claude-code-remote__list_sessions, mcp__claude-code-remote__list_events
 ---
 
@@ -30,6 +30,8 @@ and merges them.
 
    The default is everything: messages, tool calls, tool results and subagent
    conversations, untruncated. Only if the user asked for less, add:
+   - `--tool-lines`: messages in full, plus one line per tool call saying what it
+     did ("tool headers", "no tool details", "one line per tool call")
    - `--messages-only`: just what the user and Claude wrote
    - `--no-tool-results`: keep tool calls, leave out their output
    - `--no-subagents`: leave out subagent conversations
@@ -51,7 +53,7 @@ and merges them.
    `status: "normal"`. Otherwise give the user the full path.
 
 5. Reply in a line or two, saying how many sessions are included if more than
-   one, and passing on any `Warning:` about missing history. Unless it was messages only, mention that tool
+   one, and passing on any `Warning:` about missing history. Unless it was messages only or tool lines, mention that tool
    output is included, so they should check it for secrets before sharing.
    Don't read the file back or summarise the conversation.
 
